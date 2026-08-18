@@ -1,36 +1,19 @@
 #!/usr/bin/env python3
-# run_once.py
-# Bot nouvèl pou Telegram: chèche RSS, detekte evènman macro, voye mesaj an Kreyòl.
-# Pa mete token/chat id dirèk. Sèvi ak TELEGRAM_TOKEN & CHAT_ID kòm env vars (GitHub Secrets).
-
-import os
-import sys
-import time
-import feedparser
-import requests
-from datetime import datetime, timezone
+# run_once.py (Kreyòl messages + explanations)
+import os, sys, time, feedparser, requests
+from datetime import datetime
 from html import unescape
 
-# Sous nouvèl (Google News queries + kèk feeds espesyal)
 SOURCES = [
-    # General searches via Google News (kouvri anpil sous)
     "https://news.google.com/rss/search?q=forex%20OR%20currency&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=inflation%20OR%20CPI%20OR%20PPI&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=central%20bank%20OR%20fed%20OR%20ecb%20OR%20boj&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=gdp%20OR%20unemployment%20OR%20NFP%20OR%20payrolls&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=gold%20OR%20XAU%20OR%20metals&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=bitcoin%20OR%20crypto%20OR%20btc%20OR%20eth&hl=en-US&gl=US&ceid=US:en",
-    # Dedicated feeds
     "https://www.forexlive.com/feed/news",
     "https://cointelegraph.com/rss",
     "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "https://www.cnbc.com/id/100003114/device/rss/rss.html"
 ]
-
-# Lis mache/popilè (sèlman pou referans/mesaj)
-MAJORS = ["EURUSD","GBPUSD","USDJPY","USDCAD","AUDUSD","NZDUSD","USDCHF"]
-METALS = ["XAUUSD","XAGUSD"]
-CRYPTOS = ["BTCUSD","ETHUSD","LTCUSD","BNBUSD","ADAUSD","XRPUSD"]
 
 SEEN_FILE = "seen_ids.txt"
 MAX_PER_FEED = 6
@@ -38,7 +21,6 @@ SLEEP_BETWEEN_MSGS = 0.4
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
-
 if not TELEGRAM_TOKEN or not CHAT_ID:
     print("ERROR: TELEGRAM_TOKEN and CHAT_ID must be set as environment variables.")
     sys.exit(1)
@@ -54,90 +36,93 @@ def save_seen(seen):
         for s in sorted(seen):
             f.write(s+"\n")
 
-# Mapping kle mo -> event type & Kreyòl explain + impacted markets + timing advice
+# Event mapping (kle) pou eksplikasyon an Kreyòl
 EVENT_MAP = {
     "cpi": {
-        "name":"CPI (Enflasyon)",
-        "affects":["USD","Gold","Crypto"],
-        "explain":"CPI mezire chanjman pri konsomatè. Yon CPI pi wo pase prevwa ka mennen bank santral (eg Fed) sere politik la => USD ka monte, mache risk ka febli.",
-        "timing":"Tann 1-5 min pou volatilite inisyal; konfimasyon 15-30 min si w vle pozisyon pi gwo."
+        "name":"CPI / Enflasyon",
+        "affects":"USD, lò (XAU), crypto",
+        "explain":"CPI mezire chanjman pri konsomatè. Si CPI pi wo pase prevwa, bank santral ka pi sere (ogmante to), sa bay fòs USD epi fè mache risk tankou crypto oubyen aksyon soufri.",
+        "timing":"Tann 1–5 min pou volatilite inisyal; pou pi gwo pozisyon tann 15–30 min pou konfime direksyon."
     },
-    "inflation": {"alias":"cpi"},
     "nfp": {
-        "name":"NFP (Nonfarm Payrolls)",
-        "affects":["USD","Indices"],
-        "explain":"NFP montre fòs mache travay Etazini. Rezilta pi fò kenbe USD epi gen gwo volatilite sou endis ak forex.",
-        "timing":"Volatilite trè wo; evite antre imedyatman si w pa eksperyans."
-    },
-    "unemployment": {
-        "name":"Chomaj / Unemployment",
-        "affects":["USD","Labor-sensitive markets"],
-        "explain":"Chomaj chanje konfyans sou ekonomi; yon chanjman enpòtan ka chanje atant sou rate.",
-        "timing":"Tann rezilta oswa konpare ak previzyon; evaluate reyaksyon 10-30 min."
+        "name":"NFP / Rapò travay US",
+        "affects":"USD, endis (S&P, Dow)",
+        "explain":"NFP montre fòs mache travay. Yon NFP fò souvan ranfòse USD e ka mennen gwo mouvman sou endis finansye.",
+        "timing":"Volatilite trè wo; si w pa eksperimante evite antre imedyatman."
     },
     "gdp": {
-        "name":"GDP (Kwasi ekonomi)",
-        "affects":["Currency","Indices"],
-        "explain":"GDP mezire kwasans ekonomik. Yon rekòlte pi wo/sou prevwa a kapab ranfòse lajan nasyonal la.",
-        "timing":"Konfimasyon 30-60 min pafwa."
+        "name":"GDP / Kwasi ekonomik",
+        "affects":"Lajan nasyonal, endis",
+        "explain":"GDP endike kwasans ekonomik. Rezilta pi wo kapab ranfòse lajan nasyonal la sou tan.",
+        "timing":"Konfimasyon sou plizyè entèval (30–60 min)."
     },
     "rate": {
-        "name":"Policy rate / Desizyon to enterè",
-        "affects":["Currency","Bonds","Indices"],
-        "explain":"Desizyon to enterè se trè enpòtan; si bank santral ogmante to a, lajan lokal la ka monte imedyatman.",
-        "timing":"Volatilite ka dire anpil tan; prudans rekòmande."
+        "name":"Desizyon to enterè",
+        "affects":"Lajan nasyonal, obligasyon, endis",
+        "explain":"Desizyon to se pi gwo evènman pou lajan; yon ogmantasyon to bay lajan yon plis fòs imedya.",
+        "timing":"Reyaksyon kapab dire plizyè èdtan; fè anpil prudans."
     },
     "speech": {
-        "name":"Central bank speech",
-        "affects":["Currency","Bonds"],
-        "explain":"Diskou ofisyèl ka bay endikasyon sou politik monetè. Li ka chanje atant sou to.",
-        "timing":"Tann reyaksyon apre diskou; verifye quotes ak minutes."
+        "name":"Diskou bank santral",
+        "affects":"Lajan nasyonal",
+        "explain":"Diskou ka bay endikasyon sou politik monetè. Mensaj ton direksyon chanje atant sou to.",
+        "timing":"Tann reyaksyon apre diskou."
     },
     "geopolitical": {
-        "name":"Geopolitik / Lagè / Sanksyon",
-        "affects":["Gold","Oil","Safe-haven currencies","Crypto"],
-        "explain":"Evenman geo tankou konfli oswa sanksyon ogmante risk — gold souvan monte; risk-asset tankou crypto ka desann.",
-        "timing":"Reyaksyon ka dire jiska plizyè èdtan/jou."
-    },
-    # ajoute lòt kle jan bezwen...
+        "name":"Evènman Geopolitik",
+        "affects":"Lò, safe-haven, crypto, oil",
+        "explain":"Konflik oswa sanksyon ogmante risk e souvan fè lò monte pandan mache risk bese.",
+        "timing":"Reyaksyon ka dire lontan."
+    }
 }
 
-# Keywords list derived from EVENT_MAP
 KEYWORDS = {
-    "cpi":["cpi","inflation","consumer price","prix à la consommation","prix"],
-    "nfp":["nfp","nonfarm payroll","payroll","jobs report"],
-    "unemployment":["unemployment","jobless","chômage"],
+    "cpi":["cpi","inflation","consumer price","prix à la consommation"],
+    "nfp":["nfp","nonfarm payroll","payroll","jobs report","employment"],
     "gdp":["gdp","gross domestic product","growth"],
     "rate":["rate decision","interest rate","hike","cut","bank rate","taux"],
     "speech":["speech","chairman","governor","powell","lagarde"],
-    "geopolitical":["war","conflict","sanction","attack","invasion"]
+    "geopolitical":["war","conflict","sanction","attack","invasion","trade deal","trade talks"]
 }
 
 def detect_event(title, summary):
     text = (title + " " + summary).lower()
-    for ev, variants in KEYWORDS.items():
-        for v in variants:
-            if v in text:
+    for ev, words in KEYWORDS.items():
+        for w in words:
+            if w in text:
                 return ev
     return None
 
-def format_time(published):
-    try:
-        dt = None
-        if isinstance(published, str):
-            dt = feedparser._parse_date(published)
-        if dt:
-            # convert to ISO-ish string
-            return published
-        return str(published)
-    except Exception:
-        return str(published)
+def build_kreyol_message(ev_key, title, summary, link, published):
+    title = unescape(title or "")
+    summary = unescape(summary or "")
+    ev = EVENT_MAP.get(ev_key, {})
+    evname = ev.get("name","Jeneral")
+    affects = ev.get("affects","Plizyè mache")
+    explain = ev.get("explain","Nouvèl sa ka gen enpak sou mache finansye; verifye plis sous.")
+    timing = ev.get("timing","Tann kèk minit epi verifye mouvman.")
+    parts = []
+    parts.append(f"ALÈT: {title}")
+    parts.append(f"Kalite: {evname}")
+    if published:
+        parts.append(f"Lè piblikasyon: {published}")
+    if summary:
+        # kout rezime an Kreyol: nou itilize explanation pou eksplike; summary kite an angle (oswa kout)
+        if len(summary) > 600:
+            summary = summary[:600] + "..."
+        parts.append(f"Rezime (sous): {summary}")
+    parts.append(f"Poukisa enpòtan (Kreyòl): {explain}")
+    parts.append(f"Mache ki ka afekte: {affects}")
+    parts.append(f"Rekòmandasyon tan: {timing}")
+    parts.append(f"Lyen sous: {link}")
+    parts.append("⚠️ Avètisman: Sa se enfòmasyon sèlman, se pa konsèy finansye. Fè tès sou demo.")
+    return "\n\n".join(parts)
 
 def send_telegram_message(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "false"}
+    payload = {"chat_id": CHAT_ID, "text": text, "parse_mode":"HTML", "disable_web_page_preview":"false"}
     try:
-        r = requests.post(url, data=payload, timeout=15)
+        r = requests.post(url, json=payload, timeout=15)  # send JSON to ensure UTF-8
         if r.status_code != 200:
             print("Telegram error:", r.status_code, r.text)
             return False
@@ -146,69 +131,35 @@ def send_telegram_message(text):
         print("Send error:", e)
         return False
 
-def build_message(category, title, summary, link, published, event_key):
-    pub = published or ""
-    ev_info = EVENT_MAP.get(event_key) or {}
-    ev_name = ev_info.get("name", category)
-    affects = ev_info.get("affects", [])
-    explain = ev_info.get("explain", "")
-    timing = ev_info.get("timing", "Tann kèk minit epi verifye mouvman.")
-    # Compose Kreyòl message
-    msg = []
-    msg.append(f"🚨 <b>ALÈT: {unescape(title)}</b>")
-    if ev_name:
-        msg.append(f"📌 Kalite evènman: {ev_name}")
-    if pub:
-        msg.append(f"⏰ Lè: {pub}")
-    summary_clean = unescape(summary or "")
-    if summary_clean:
-        # keep short summary
-        if len(summary_clean) > 800:
-            summary_clean = summary_clean[:800] + "..."
-        msg.append(f"📰 Rezime: {summary_clean}")
-    if explain:
-        msg.append(f"🔎 Poukisa sa enpòtan: {explain}")
-    if affects:
-        msg.append(f"📈 Mache ki ka afekte: {', '.join(affects)}")
-    msg.append(f"⏱ Rekòmandasyon tan: {timing}")
-    msg.append("⚠️ Avètisman: Enfòmasyon sa yo pa konsèy finansye. Fè tès sou demo epi jere risk.")
-    return "\n\n".join(msg)
-
-def process_feed(url, seen, new_seen, sent_count):
+def process_source(url, seen, new_seen, sent):
     try:
         feed = feedparser.parse(url)
     except Exception as e:
         print("Feed parse error:", url, e)
-        return sent_count
-    entries = getattr(feed, "entries", []) or []
+        return sent
+    entries = getattr(feed,"entries",[]) or []
     for entry in entries[:MAX_PER_FEED]:
         aid = entry.get("id") or entry.get("guid") or entry.get("link") or entry.get("title")
-        if not aid:
-            continue
-        if aid in seen or aid in new_seen:
+        if not aid or aid in seen or aid in new_seen:
             continue
         title = entry.get("title","").strip()
         summary = entry.get("summary", entry.get("description","")).strip()
         link = entry.get("link","")
         published = entry.get("published", entry.get("updated", ""))
-        # detect event
         ev = detect_event(title, summary)
         if not ev:
-            # still send general market-impact news if keyword currency/gold/bitcoin found
             lc = (title + " " + summary).lower()
-            if ("gold" in lc) or ("bitcoin" in lc) or ("currency" in lc) or ("forex" in lc):
-                ev = "geopolitical"  # fallback
+            if ("gold" in lc) or ("bitcoin" in lc) or ("crypto" in lc) or ("forex" in lc) or ("trade" in lc):
+                ev = "geopolitical"
             else:
-                # skip news not relevant
                 continue
-        # build message in Kreyol
-        message = build_message(ev, title, summary, link, published, ev)
+        message = build_kreyol_message(ev, title, summary, link, published)
         ok = send_telegram_message(message)
         if ok:
             new_seen.add(aid)
-            sent_count += 1
+            sent += 1
             time.sleep(SLEEP_BETWEEN_MSGS)
-    return sent_count
+    return sent
 
 def main():
     seen = load_seen()
@@ -216,13 +167,13 @@ def main():
     sent = 0
     for src in SOURCES:
         try:
-            sent = process_feed(src, seen, new_seen, sent)
+            sent = process_source(src, seen, new_seen, sent)
         except Exception as e:
-            print("Error processing source:", src, e)
+            print("Error processing", src, e)
     if new_seen:
         seen.update(new_seen)
         save_seen(seen)
-    print(f"Done. Sent {sent} new messages. Total seen: {len(seen)}")
+    print(f"Fini. Voye {sent} nouvo mesaj. Total seen: {len(seen)}")
 
 if __name__ == "__main__":
     main()
